@@ -1,0 +1,36 @@
+{
+  "name": "@local/dsh-codex-expert",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Optional external Codex expert for DSH sessions: advisor or decider mode, tiered consultations, and smooth even-pace pacing computed from the real Codex 5-hour/weekly quota and reset times.",
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md"
+  ],
+  "engines": {
+    "dsh": ">=0.3.0-rc.2"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  }
+}

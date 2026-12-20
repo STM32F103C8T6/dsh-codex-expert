@@ -1,0 +1,3 @@
+- insert:
+    - id: codex-expert
+      name: '@local/dsh-codex-expert'
