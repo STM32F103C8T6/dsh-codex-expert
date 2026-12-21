@@ -282,6 +282,13 @@ try {
     assert.equal(quotaPacing({ available: false, refreshing: true, error: null }, now).status, 'loading')
     assert.equal(quotaPacing({ ...base, stale: true }, now).status, 'stale')
     assert.equal(quotaPacing({ ...base, stale: true }, now).factor, null)
+    const failed = quotaPacing({ ...base, error: 'refresh failed' }, now)
+    assert.equal(failed.status, 'error')
+    assert.equal(failed.factor, null)
+    assert.equal(failed.binding, null)
+    assert.equal(failed.fiveHour.usedPercent, 5)
+    assert.equal(failed.weekly.usedPercent, 10)
+    assert.equal(quotaPacing({ ...base, stale: true, error: 'refresh failed' }, now).status, 'stale')
     assert.equal(quotaPacing(makeQuota({ fiveUsed: 100, now }), now).status, 'exhausted')
     assert.equal(quotaPacing(makeQuota({ rateLimitReachedType: 'primary', now }), now).status, 'exhausted')
     assert.equal(quotaPacing(makeQuota({ spendControlReached: true, now }), now).status, 'exhausted')
@@ -337,8 +344,89 @@ try {
 
     const exhausted = quotaPacing(makeQuota({ fiveUsed: 100, now }), now)
     assert.match(pacingGuidance(exhausted), /Do not call the expert/)
+    const exhaustedWithError = quotaPacing({ ...makeQuota({ fiveUsed: 100, now }), error: 'refresh failed' }, now)
+    assert.equal(exhaustedWithError.status, 'exhausted')
+    assert.match(pacingGuidance(exhaustedWithError), /Do not call the expert/)
     const unavailable = quotaPacing({ available: false }, now)
     assert.match(pacingGuidance(unavailable), /There is no fixed per-task call cap/)
+  })
+
+  await test('refresh failure with a recent snapshot withholds positive pacing until recovery', async () => {
+    const now0 = 1_800_000_000_000
+    let now = now0
+    let fail = false
+    const resetAt = hours => Math.floor(now0 / 1000 + hours * 3600)
+    const snapshot = {
+      fetchedAt: now0,
+      planType: 'plus',
+      limitId: 'codex',
+      limitName: null,
+      fiveHour: { usedPercent: 0, remainingPercent: 100, windowDurationMins: 300, resetsAt: resetAt(4) },
+      weekly: { usedPercent: 0, remainingPercent: 100, windowDurationMins: 10080, resetsAt: resetAt(144) },
+      rateLimitReachedType: null,
+      spendControlReached: null,
+      resetCredits: 0,
+    }
+    const reader = createQuotaReader({
+      now: () => now,
+      readQuota: async () => {
+        if (fail) throw new Error('simulated quota backend failure')
+        return { ...snapshot, fetchedAt: now }
+      },
+    })
+    const config = normalizeConfig({})
+    try {
+      await reader.refresh(true)
+      const ok = reader.view(now)
+      assert.equal(ok.pacing.status, 'ok')
+      assert.ok(ok.pacing.factor > 1)
+      assert.match(pacingGuidance(ok.pacing, ok, now), /above even pace/)
+      assert.doesNotMatch(buildExpertPolicy(config, 'advisor', ok, now), /Latest quota refresh failed/)
+
+      fail = true
+      now += 1000
+      await reader.refresh(true)
+      const failed = reader.view(now)
+      assert.equal(failed.available, true)
+      assert.equal(failed.stale, false)
+      assert.match(failed.error, /simulated quota backend failure/)
+      assert.equal(failed.pacing.status, 'error')
+      assert.equal(failed.pacing.factor, null)
+      assert.equal(failed.pacing.binding, null)
+      assert.equal(failed.fiveHour.usedPercent, 0)
+      assert.equal(failed.fiveHour.remainingPercent, 100)
+      assert.equal(failed.weekly.usedPercent, 0)
+      assert.equal(failed.pacing.fiveHour.usedPercent, 0)
+      assert.equal(failed.pacing.weekly.usedPercent, 0)
+      const failedGuidance = pacingGuidance(failed.pacing, failed, now)
+      assert.match(failedGuidance, /latest quota refresh failed/i)
+      assert.match(failedGuidance, /conservatively/)
+      assert.match(failedGuidance, /do not increase consultations until a refresh succeeds/)
+      assert.doesNotMatch(failedGuidance, /above even pace|you may consult somewhat more often/)
+      const failedPolicy = buildExpertPolicy(config, 'advisor', failed, now)
+      assert.match(failedPolicy, /5-hour window: 0% used, 100% remaining/)
+      assert.match(failedPolicy, /Overall pacing factor unavailable while the latest refresh has failed/)
+      assert.match(failedPolicy, /Latest quota refresh failed \(simulated quota backend failure\)/)
+      assert.match(failedPolicy, /not permission to call more often/)
+      assert.match(failedPolicy, /Pacing rule: The latest quota refresh failed/)
+      assert.doesNotMatch(failedPolicy, /above even pace|you may consult somewhat more often|sustainable hourly budget/)
+      assert.doesNotMatch(failedPolicy, /Overall pacing factor: 1\./)
+
+      fail = false
+      now += 1000
+      await reader.refresh(true)
+      const recovered = reader.view(now)
+      assert.equal(recovered.error, null)
+      assert.equal(recovered.stale, false)
+      assert.equal(recovered.pacing.status, 'ok')
+      assert.ok(recovered.pacing.factor > 1)
+      assert.match(pacingGuidance(recovered.pacing, recovered, now), /above even pace/)
+      const recoveredPolicy = buildExpertPolicy(config, 'advisor', recovered, now)
+      assert.match(recoveredPolicy, /Overall pacing factor: \d+\.\d+×/)
+      assert.doesNotMatch(recoveredPolicy, /Latest quota refresh failed/)
+    } finally {
+      reader.dispose()
+    }
   })
 
   await test('policy carries live quota, pacing guidance, triggers, tiers, and brief format', () => {

@@ -286,7 +286,7 @@ window.__ModuleLoader__.load({
           ? formatDuration(window.resetsAt * 1000 - now, t)
           : t('resetUnknown')
         let line = t(key, { used: window.usedPercent, remaining, reset })
-        const hourly = quota.pacing?.[pacingKey]?.hourlyBudget
+        const hourly = quota.pacing?.status === 'ok' ? quota.pacing[pacingKey]?.hourlyBudget : null
         if (typeof hourly === 'number' && Number.isFinite(hourly)) {
           line += ' · ' + t('quotaHourly', { rate: formatRate(hourly) })
         }

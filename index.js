@@ -459,6 +459,12 @@ export function quotaPacing(quota, now = Date.now()) {
   if (quota.stale) {
     return { status: 'stale', factor: null, binding: null, fiveHour, weekly }
   }
+  if (quota.error) {
+    // A recent snapshot is not enough to justify positive pacing advice when
+    // the latest refresh failed: keep the last known usage for display, but
+    // withhold the pacing factor until a refresh succeeds.
+    return { status: 'error', factor: null, binding: null, fiveHour, weekly }
+  }
   const resetPassed = [quota.fiveHour, quota.weekly].some(window =>
     typeof window?.resetsAt === 'number' && window.resetsAt * 1000 <= now)
   if (resetPassed) {
@@ -526,11 +532,15 @@ function describeQuotaForPolicy(quota, pacing, now) {
   }
   const lines = []
   if (quota.planType) lines.push(`- Plan: ${quota.planType}.`)
+  // Only show per-window pacing metrics when the factor is usable. On stale
+  // or failed-refresh snapshots, keep the last known usage/reset percentages
+  // but do not present positive hourly budgets or pace factors.
+  const showMetrics = pacing.status === 'ok' || pacing.status === 'exhausted'
   if (quota.fiveHour) {
-    lines.push(`- 5-hour window: ${describeQuotaWindow(quota.fiveHour, pacing.fiveHour, now)}.`)
+    lines.push(`- 5-hour window: ${describeQuotaWindow(quota.fiveHour, showMetrics ? pacing.fiveHour : null, now)}.`)
   }
   if (quota.weekly) {
-    lines.push(`- Weekly window: ${describeQuotaWindow(quota.weekly, pacing.weekly, now)}.`)
+    lines.push(`- Weekly window: ${describeQuotaWindow(quota.weekly, showMetrics ? pacing.weekly : null, now)}.`)
   }
   if (typeof quota.resetCredits === 'number' && quota.resetCredits > 0) {
     lines.push(`- Rate-limit reset credits available: ${quota.resetCredits}.`)
@@ -542,13 +552,15 @@ function describeQuotaForPolicy(quota, pacing, now) {
     lines.push('- Overall pacing factor: 0× (quota exhausted or Codex reports a limit).')
   } else if (pacing.status === 'stale') {
     lines.push('- Overall pacing factor unavailable: snapshot is stale or a reset time has passed.')
+  } else if (pacing.status === 'error') {
+    lines.push('- Overall pacing factor unavailable while the latest refresh has failed; conservative guidance applies until a refresh succeeds.')
   } else if (quota.available) {
     lines.push('- Overall pacing factor unavailable: reset times are missing.')
   }
   if (quota.stale) {
     lines.push(`- Warning: this snapshot is stale (last successful read ${formatDurationEn(quota.ageMs ?? 0)} ago${quota.error ? '; latest refresh failed' : ''}); treat it as approximate.`)
   } else if (quota.error) {
-    lines.push(`- Latest quota refresh failed (${quota.error}); the numbers above are from the last successful read.`)
+    lines.push(`- Latest quota refresh failed (${quota.error}); the usage percentages above are from the last successful read and are not permission to call more often.`)
   }
   return lines.join('\n')
 }
@@ -561,6 +573,9 @@ export function pacingGuidance(pacing, quota, now = Date.now()) {
   }
   if (pacing.status === 'unavailable') {
     return 'The live Codex quota is unavailable. There is no fixed per-task call cap; apply the trigger rules conservatively, avoid marginal calls, and if a call fails with a limit/quota/rate-limit error, stop consulting and report it.'
+  }
+  if (pacing.status === 'error') {
+    return 'The latest quota refresh failed, so the pacing factor is withheld even though the last snapshot may still be recent. The usage percentages above are from the last successful read only; apply the trigger rules conservatively, avoid marginal calls, and do not increase consultations until a refresh succeeds. There is no fixed per-task call cap. If a call fails with a limit/quota/rate-limit error, stop consulting and report it.'
   }
   if (pacing.status === 'stale' || pacing.status === 'unknown') {
     return 'The live quota snapshot is stale or its pacing factor is unavailable. There is no fixed per-task call cap; apply the trigger rules conservatively, avoid marginal calls, and rely on a refreshed snapshot when available. If a call fails with a limit/quota/rate-limit error, stop consulting and report it.'
